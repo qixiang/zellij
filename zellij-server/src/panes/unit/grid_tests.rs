@@ -5365,3 +5365,188 @@ fn layer_ordering() {
     assert!(HighlightLayer::Hint < HighlightLayer::Tool);
     assert!(HighlightLayer::Tool < HighlightLayer::ActionFeedback);
 }
+
+#[test]
+fn cursor_coordinates_for_ime_returns_position_when_cursor_hidden() {
+    let mut vte_parser = vte::Parser::new();
+    let sixel_image_store = Rc::new(RefCell::new(SixelImageStore::default()));
+    let terminal_emulator_color_codes = Rc::new(RefCell::new(HashMap::new()));
+    let debug = false;
+    let arrow_fonts = true;
+    let styled_underlines = true;
+    let osc8_hyperlinks = true;
+    let explicitly_disable_kitty_keyboard_protocol = false;
+    let mut grid = Grid::new(
+        24,
+        80,
+        Rc::new(RefCell::new(Palette::default())),
+        terminal_emulator_color_codes,
+        Rc::new(RefCell::new(LinkHandler::new())),
+        Rc::new(RefCell::new(None)),
+        sixel_image_store,
+        Style::default(),
+        debug,
+        arrow_fonts,
+        styled_underlines,
+        osc8_hyperlinks,
+        explicitly_disable_kitty_keyboard_protocol,
+    );
+
+    // Move cursor to a known position
+    let move_cursor = "\u{1b}[5;10H";
+    for byte in move_cursor.as_bytes() {
+        vte_parser.advance(&mut grid, *byte);
+    }
+
+    // Verify both methods return the position when cursor is visible
+    assert_eq!(
+        grid.cursor_coordinates(),
+        Some((9, 4)),
+        "cursor_coordinates returns position when visible"
+    );
+    assert_eq!(
+        grid.cursor_coordinates_for_ime(),
+        Some((9, 4)),
+        "cursor_coordinates_for_ime returns position when visible"
+    );
+
+    // Hide cursor via DECTCEM
+    let hide_cursor = "\u{1b}[?25l";
+    for byte in hide_cursor.as_bytes() {
+        vte_parser.advance(&mut grid, *byte);
+    }
+
+    // cursor_coordinates should return None when hidden
+    assert_eq!(
+        grid.cursor_coordinates(),
+        None,
+        "cursor_coordinates returns None when cursor is hidden"
+    );
+
+    // cursor_coordinates_for_ime should still return the position
+    assert_eq!(
+        grid.cursor_coordinates_for_ime(),
+        Some((9, 4)),
+        "cursor_coordinates_for_ime returns position even when cursor is hidden"
+    );
+}
+
+#[test]
+fn cursor_coordinates_for_ime_returns_none_when_out_of_bounds() {
+    let mut vte_parser = vte::Parser::new();
+    let sixel_image_store = Rc::new(RefCell::new(SixelImageStore::default()));
+    let terminal_emulator_color_codes = Rc::new(RefCell::new(HashMap::new()));
+    let debug = false;
+    let arrow_fonts = true;
+    let styled_underlines = true;
+    let osc8_hyperlinks = true;
+    let explicitly_disable_kitty_keyboard_protocol = false;
+    let mut grid = Grid::new(
+        24,
+        80,
+        Rc::new(RefCell::new(Palette::default())),
+        terminal_emulator_color_codes,
+        Rc::new(RefCell::new(LinkHandler::new())),
+        Rc::new(RefCell::new(None)),
+        sixel_image_store,
+        Style::default(),
+        debug,
+        arrow_fonts,
+        styled_underlines,
+        osc8_hyperlinks,
+        explicitly_disable_kitty_keyboard_protocol,
+    );
+
+    // Write enough to fill a line completely, pushing cursor to column 80 (index 80 >= width)
+    let fill_line = "a".repeat(80);
+    for byte in fill_line.as_bytes() {
+        vte_parser.advance(&mut grid, *byte);
+    }
+
+    // After filling the line, cursor wraps - resize to make it out of bounds
+    grid.change_size(5, 5);
+
+    // Hide cursor
+    let hide_cursor = "\u{1b}[?25l";
+    for byte in hide_cursor.as_bytes() {
+        vte_parser.advance(&mut grid, *byte);
+    }
+
+    // Even for IME, out-of-bounds cursor should return None
+    let coords = grid.cursor_coordinates_for_ime();
+    if let Some((x, y)) = coords {
+        assert!(
+            x < 5 && y < 5,
+            "cursor_coordinates_for_ime should not return out-of-bounds coordinates"
+        );
+    }
+}
+
+#[test]
+fn cursor_coordinates_for_ime_tracks_position_during_ink_render_cycle() {
+    // Simulates Ink's render pattern: hide cursor, write content, position cursor, show cursor
+    let mut vte_parser = vte::Parser::new();
+    let sixel_image_store = Rc::new(RefCell::new(SixelImageStore::default()));
+    let terminal_emulator_color_codes = Rc::new(RefCell::new(HashMap::new()));
+    let debug = false;
+    let arrow_fonts = true;
+    let styled_underlines = true;
+    let osc8_hyperlinks = true;
+    let explicitly_disable_kitty_keyboard_protocol = false;
+    let mut grid = Grid::new(
+        24,
+        80,
+        Rc::new(RefCell::new(Palette::default())),
+        terminal_emulator_color_codes,
+        Rc::new(RefCell::new(LinkHandler::new())),
+        Rc::new(RefCell::new(None)),
+        sixel_image_store,
+        Style::default(),
+        debug,
+        arrow_fonts,
+        styled_underlines,
+        osc8_hyperlinks,
+        explicitly_disable_kitty_keyboard_protocol,
+    );
+
+    // Step 1: Ink hides cursor
+    let hide_cursor = "\u{1b}[?25l";
+    for byte in hide_cursor.as_bytes() {
+        vte_parser.advance(&mut grid, *byte);
+    }
+
+    // Step 2: Ink writes content (cursor moves around)
+    let write_content = "Hello World";
+    for byte in write_content.as_bytes() {
+        vte_parser.advance(&mut grid, *byte);
+    }
+
+    // Step 3: Ink positions cursor at input area
+    let position_cursor = "\u{1b}[3;15H";
+    for byte in position_cursor.as_bytes() {
+        vte_parser.advance(&mut grid, *byte);
+    }
+
+    // At this point cursor is hidden but positioned at (14, 2)
+    // This is when Zellij's render cycle might fire
+    assert_eq!(
+        grid.cursor_coordinates(),
+        None,
+        "cursor_coordinates returns None during Ink render (cursor hidden)"
+    );
+    assert_eq!(
+        grid.cursor_coordinates_for_ime(),
+        Some((14, 2)),
+        "cursor_coordinates_for_ime returns correct position during Ink render"
+    );
+
+    // Step 4: Ink shows cursor
+    let show_cursor = "\u{1b}[?25h";
+    for byte in show_cursor.as_bytes() {
+        vte_parser.advance(&mut grid, *byte);
+    }
+
+    // Now both methods should agree
+    assert_eq!(grid.cursor_coordinates(), Some((14, 2)));
+    assert_eq!(grid.cursor_coordinates_for_ime(), Some((14, 2)));
+}

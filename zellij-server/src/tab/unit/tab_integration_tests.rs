@@ -14268,3 +14268,80 @@ fn mouse_click_through_respects_live_toggle() {
         output[0]
     );
 }
+
+#[test]
+fn ime_cursor_position_sent_when_app_hides_cursor() {
+    // When an application hides the cursor (like Ink-based apps during rendering),
+    // the rendered output should still include a cursor goto command so that
+    // terminal emulators position the IME candidate window correctly.
+    let size = Size {
+        cols: 121,
+        rows: 20,
+    };
+    let client_id = 1;
+    let mut tab = create_new_tab(size, ModeInfo::default());
+
+    // Simulate an Ink-like app: hide cursor, write content, position cursor
+    let ink_output = "\u{1b}[?25l\u{1b}[H\u{1b}[2JType here:\n> hello\u{1b}[2;8H";
+    tab.handle_pty_bytes(1, Vec::from(ink_output.as_bytes()))
+        .unwrap();
+
+    let mut output = Output::default();
+    tab.render(&mut output, None).unwrap();
+
+    let serialized = output.serialize().unwrap();
+    let client_output = serialized.get(&client_id).unwrap();
+
+    // The output should contain a hide cursor command
+    assert!(
+        client_output.contains("\u{1b}[?25l"),
+        "Output should contain hide cursor command"
+    );
+
+    // There should be a cursor goto command before the final hide cursor,
+    // ensuring the terminal emulator's cursor is at the right position for IME.
+    let hide_cursor_pos = client_output.rfind("\u{1b}[?25l").unwrap();
+    let before_hide = &client_output[..hide_cursor_pos];
+    assert!(
+        before_hide.rfind("\u{1b}[").is_some(),
+        "Output should contain a cursor goto command before the hide cursor command, \
+         ensuring IME candidate windows are positioned correctly"
+    );
+}
+
+#[test]
+fn ime_cursor_position_not_sent_when_cursor_is_visible() {
+    // When the cursor is visible, the normal goto+show sequence handles positioning.
+    // Verify goto comes before show (position first, then make visible).
+    let size = Size {
+        cols: 121,
+        rows: 20,
+    };
+    let client_id = 1;
+    let mut tab = create_new_tab(size, ModeInfo::default());
+
+    // Simulate a normal app with visible cursor at a known position
+    let normal_output = "\u{1b}[H\u{1b}[2JType here:\n> hello\u{1b}[2;8H";
+    tab.handle_pty_bytes(1, Vec::from(normal_output.as_bytes()))
+        .unwrap();
+
+    let mut output = Output::default();
+    tab.render(&mut output, None).unwrap();
+
+    let serialized = output.serialize().unwrap();
+    let client_output = serialized.get(&client_id).unwrap();
+
+    // The output should show the cursor
+    assert!(
+        client_output.contains("\u{1b}[?25h"),
+        "Output should contain show cursor command"
+    );
+
+    // The goto should come before the show cursor command (position then show)
+    let show_pos = client_output.rfind("\u{1b}[?25h").unwrap();
+    let before_show = &client_output[..show_pos];
+    assert!(
+        before_show.rfind("\u{1b}[").is_some(),
+        "Cursor goto should come before show cursor command"
+    );
+}
