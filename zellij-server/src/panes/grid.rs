@@ -1489,6 +1489,16 @@ impl Grid {
             Some((self.cursor.x, self.cursor.y))
         }
     }
+    /// Returns the cursor position even when the cursor is hidden via DECTCEM.
+    /// Used to position the terminal emulator's cursor for IME candidate windows,
+    /// which need a valid cursor location regardless of cursor visibility.
+    pub fn cursor_coordinates_for_ime(&self) -> Option<(usize, usize)> {
+        if self.cursor.x >= self.width || self.cursor.y >= self.height {
+            None
+        } else {
+            Some((self.cursor.x, self.cursor.y))
+        }
+    }
     pub fn is_mid_frame(&self) -> bool {
         self.lock_renders
     }

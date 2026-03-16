@@ -239,6 +239,11 @@ pub trait Pane {
     fn handle_plugin_bytes(&mut self, _client_id: ClientId, _bytes: VteBytes) {}
     fn show_cursor(&mut self, _client_id: ClientId, _cursor_position: Option<(usize, usize)>) {}
     fn cursor_coordinates(&self, _client_id: Option<ClientId>) -> Option<(usize, usize)>;
+    /// Like cursor_coordinates but returns position even when cursor is hidden
+    /// by the application (DECTCEM). Used for IME candidate window positioning.
+    fn cursor_coordinates_for_ime(&self, client_id: Option<ClientId>) -> Option<(usize, usize)> {
+        self.cursor_coordinates(client_id)
+    }
     fn is_mid_frame(&self) -> bool {
         false
     }
@@ -3039,6 +3044,33 @@ impl Tab {
                 (x, y)
             })
     }
+    /// Returns the active pane's cursor position for IME purposes, even when the
+    /// cursor is hidden by the application (e.g. during Ink rendering). Terminal
+    /// emulators use the cursor position to place IME candidate windows, so we
+    /// need a valid position even when the cursor itself is not visible.
+    fn get_active_pane_cursor_position_for_ime(
+        &self,
+        client_id: ClientId,
+    ) -> Option<(usize, usize)> {
+        let active_pane_id = if self.floating_panes.panes_are_visible() {
+            self.floating_panes
+                .get_active_pane_id(client_id)
+                .or_else(|| self.tiled_panes.get_active_pane_id(client_id))?
+        } else {
+            self.tiled_panes.get_active_pane_id(client_id)?
+        };
+        let active_terminal = &self
+            .floating_panes
+            .get(&active_pane_id)
+            .or_else(|| self.tiled_panes.get_pane(active_pane_id))?;
+        active_terminal
+            .cursor_coordinates_for_ime(Some(client_id))
+            .map(|(x_in_terminal, y_in_terminal)| {
+                let x = active_terminal.x() + x_in_terminal;
+                let y = active_terminal.y() + y_in_terminal;
+                (x, y)
+            })
+    }
     pub fn toggle_active_pane_fullscreen(&mut self, client_id: ClientId) {
         if self.floating_panes.panes_are_visible() {
             return;
@@ -3265,8 +3297,11 @@ impl Tab {
                             cursor_position_x + 1,
                             desired_cursor_shape
                         ); // goto row/col
-                        output.add_post_vte_instruction_to_client(client_id, show_cursor);
+                        // Position cursor before making it visible, so that
+                        // terminal emulators report the correct location to
+                        // IME (Input Method Editor) candidate windows.
                         output.add_post_vte_instruction_to_client(client_id, goto_cursor_position);
+                        output.add_post_vte_instruction_to_client(client_id, show_cursor);
                         self.cursor_positions_and_shape.insert(
                             client_id,
                             (cursor_position_x, cursor_position_y, desired_cursor_shape),
@@ -3274,6 +3309,19 @@ impl Tab {
                     }
                 },
                 None => {
+                    // Even though the cursor is hidden, position the terminal
+                    // emulator's cursor at the pane's cursor location so that
+                    // IME candidate windows appear in the right place.
+                    if let Some((ime_x, ime_y)) =
+                        self.get_active_pane_cursor_position_for_ime(client_id)
+                    {
+                        let goto_for_ime =
+                            format!("\u{1b}[{};{}H", ime_y + 1, ime_x + 1);
+                        output.add_post_vte_instruction_to_client(
+                            client_id,
+                            &goto_for_ime,
+                        );
+                    }
                     let hide_cursor = "\u{1b}[?25l";
                     output.add_post_vte_instruction_to_client(client_id, hide_cursor);
                 },
